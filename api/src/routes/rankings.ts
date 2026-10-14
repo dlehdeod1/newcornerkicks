@@ -99,28 +99,23 @@ rankingsRoutes.post('/refresh', authMiddleware('ADMIN'), async (c) => {
   const seasonStartMonth = await getClubSeasonStartMonth(c.env.DB, clubId)
   const { yearStart, yearEnd } = getPeriodDateRange(year, period, seasonStartMonth)
 
-  // ─── MVP 전체 재계산 (현재 DB 데이터 기준) ───
+  // ─── MVP 백필 — 기존 MVP(투표 기반 포함)는 보존, 누락 세션만 계산 ───
+  // 과거의 "전체 삭제 후 completed만 재계산" 방식은 ended 세션 MVP를 영구 유실시키고
+  // 투표로 뽑힌 MVP를 점수 1위로 덮어쓰는 버그가 있었음 (2026-10 경대 MVP 유실 건)
   try {
-    // 기존 MVP 기록 전부 삭제 (해당 연도, 해당 클럽 세션만)
-    await c.env.DB.prepare(`
-      DELETE FROM session_mvp_results WHERE session_id IN (
-        SELECT id FROM sessions WHERE session_date BETWEEN ? AND ? AND club_id = ?
-      )
-    `).bind(yearStart, yearEnd, clubId).run()
-
-    // 완료/마감된 세션 전부 재계산 (해당 클럽만)
-    const allSessions = await c.env.DB.prepare(`
+    const missingMvp = await c.env.DB.prepare(`
       SELECT s.id FROM sessions s
-      WHERE s.status IN ('completed', 'closed')
+      WHERE s.status IN ('completed', 'closed', 'ended')
         AND s.session_date BETWEEN ? AND ?
         AND s.club_id = ?
+        AND s.id NOT IN (SELECT session_id FROM session_mvp_results)
     `).bind(yearStart, yearEnd, clubId).all()
 
-    for (const session of allSessions.results as any[]) {
+    for (const session of missingMvp.results as any[]) {
       await autoBackfillMvp(c.env.DB, session.id, yearStart, yearEnd)
     }
   } catch (err) {
-    console.error('MVP recalculation error (ignored):', err)
+    console.error('MVP backfill error (ignored):', err)
   }
 
   const enrichedRankings = await buildAndCacheRankings(c.env.DB, clubId, year, yearStart, yearEnd, userId || 'admin', period)
@@ -485,7 +480,7 @@ rankingsRoutes.get('/my-stats', optionalAuthMiddleware, async (c) => {
 })
 
 // 개별 세션 MVP 자동 산정 헬퍼
-async function autoBackfillMvp(db: D1Database, sessionId: number, yearStart: string, yearEnd: string) {
+export async function autoBackfillMvp(db: D1Database, sessionId: number, yearStart: string, yearEnd: string) {
   const teams = await db.prepare(`SELECT id FROM teams WHERE session_id = ?`).bind(sessionId).all()
   const teamIds = (teams.results as any[]).map(t => t.id)
   if (teamIds.length === 0) return

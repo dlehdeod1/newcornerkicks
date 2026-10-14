@@ -5,7 +5,7 @@ import { authRoutes } from './routes/auth'
 import { sessionsRoutes, autoSettleSession } from './routes/sessions'
 import { playersRoutes } from './routes/players'
 import { matchesRoutes } from './routes/matches'
-import { rankingsRoutes } from './routes/rankings'
+import { rankingsRoutes, autoBackfillMvp } from './routes/rankings'
 import { notificationsRoutes } from './routes/notifications'
 import { statsRoutes } from './routes/stats'
 import { teamsRoutes } from './routes/teams'
@@ -109,22 +109,30 @@ app.onError((err, c) => {
   }, 500)
 })
 
-// 매시간 실행: 경기 종료 시간 지난 세션 → 'ended' 로 전환
-// 0028 잔여 인덱스 self-heal: read 한도(2026-09-03 장애)에 막혀 수동 적용 실패한 5개를
-// cron마다 시도 — 생성 후엔 IF NOT EXISTS no-op. 전부 적용 확인되면 이 함수 제거할 것.
-async function ensurePerfIndexes(env: Env) {
-  const stmts = [
-    'CREATE INDEX IF NOT EXISTS idx_attendance_session ON attendance(session_id)',
-    'CREATE INDEX IF NOT EXISTS idx_player_match_stats_match ON player_match_stats(match_id)',
-    'CREATE INDEX IF NOT EXISTS idx_player_match_stats_player ON player_match_stats(player_id)',
-    'CREATE INDEX IF NOT EXISTS idx_sessions_club ON sessions(club_id)',
-    'CREATE INDEX IF NOT EXISTS idx_players_club ON players(club_id)',
-  ]
-  for (const s of stmts) {
+// MVP 누락 세션 자동 백필 — 세션 종료 후 MVP가 안 생긴 세션을 점수 기준으로 채움.
+// 투표 사용 클럽은 투표 마감 창(24시간)이 지난 세션만 대상 (finalizeMvpVotes가 우선).
+// 완료된 경기+이벤트가 있는 세션만 선별해 무한 재시도를 방지.
+async function backfillMissingMvps(env: Env) {
+  const cutoff = Math.floor(Date.now() / 1000) - 86400
+  const sessions = await env.DB.prepare(`
+    SELECT s.id FROM sessions s
+    JOIN clubs c ON c.id = s.club_id
+    WHERE s.status IN ('completed', 'closed', 'ended')
+      AND s.id NOT IN (SELECT session_id FROM session_mvp_results)
+      AND (c.mvp_vote_enabled = 0 OR s.updated_at < ?)
+      AND EXISTS (
+        SELECT 1 FROM matches m
+        JOIN match_events me ON me.match_id = m.id
+        WHERE m.session_id = s.id AND m.status = 'completed'
+      )
+    LIMIT 20
+  `).bind(cutoff).all()
+
+  for (const session of sessions.results as any[]) {
     try {
-      await env.DB.prepare(s).run()
-    } catch {
-      // read 한도 등으로 실패 시 다음 cron에서 재시도
+      await autoBackfillMvp(env.DB, session.id, '', '')
+    } catch (e) {
+      console.error(`MVP backfill failed for session ${session.id}:`, e)
     }
   }
 }
@@ -307,10 +315,10 @@ async function sendSessionDayReminders(env: Env) {
 export default {
   fetch: app.fetch.bind(app),
   async scheduled(_event: any, env: Env, _ctx: any) {
-    await ensurePerfIndexes(env)
     await autoTransitionSessions(env)
     await expireSubscriptions(env)
     await finalizeMvpVotes(env)
+    await backfillMissingMvps(env)
     await sendSessionDayReminders(env)
   },
 }
