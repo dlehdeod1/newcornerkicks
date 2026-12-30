@@ -56,6 +56,23 @@ export function StatsTab({ sessionId, matches, attendance = [], sessionStatus = 
 
     const events = query.data.events || []
     events.forEach((event: any) => {
+      // 도움은 득점자가 용병이어도 집계해야 하므로 용병 skip보다 먼저 처리
+      if (event.assister_id && !event.assister_is_guest && event.event_type === 'GOAL') {
+        if (!playerStats.has(event.assister_id)) {
+          playerStats.set(event.assister_id, {
+            id: event.assister_id,
+            name: event.assister_name,
+            goals: 0,
+            assists: 0,
+            defenses: 0,
+            mvpScore: 0,
+          })
+        }
+        const assisterStats = playerStats.get(event.assister_id)!
+        assisterStats.assists++
+        assisterStats.mvpScore += wAssist
+      }
+
       if (!event.player_id || event.guest_name || event.player_is_guest) return
 
       if (!playerStats.has(event.player_id)) {
@@ -77,22 +94,6 @@ export function StatsTab({ sessionId, matches, attendance = [], sessionStatus = 
       } else if (event.event_type === 'DEFENSE') {
         stats.defenses++
         stats.mvpScore += wDefense
-      }
-
-      if (event.assister_id && !event.assister_is_guest && event.event_type === 'GOAL') {
-        if (!playerStats.has(event.assister_id)) {
-          playerStats.set(event.assister_id, {
-            id: event.assister_id,
-            name: event.assister_name,
-            goals: 0,
-            assists: 0,
-            defenses: 0,
-            mvpScore: 0,
-          })
-        }
-        const assisterStats = playerStats.get(event.assister_id)!
-        assisterStats.assists++
-        assisterStats.mvpScore += wAssist
       }
     })
   })

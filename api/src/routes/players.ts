@@ -965,13 +965,13 @@ playersRoutes.get('/:id/event-logs', optionalAuthMiddleware, async (c) => {
            s.session_date, s.id as session_id, s.title,
            t1.name as team1_name, t2.name as team2_name,
            m.team1_score, m.team2_score,
-           ps.name as scorer_name
+           COALESCE(ps.name, me.guest_name) as scorer_name
     FROM match_events me
     JOIN matches m ON me.match_id = m.id
     JOIN sessions s ON m.session_id = s.id
     JOIN teams t1 ON m.team1_id = t1.id
     JOIN teams t2 ON m.team2_id = t2.id
-    JOIN players ps ON me.player_id = ps.id
+    LEFT JOIN players ps ON me.player_id = ps.id
     WHERE me.assister_id = ? AND me.event_type = 'GOAL'
       AND s.session_date BETWEEN ? AND ?
       ${clubFilter}
